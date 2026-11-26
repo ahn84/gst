@@ -2,6 +2,7 @@ package stream
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -50,7 +51,7 @@ func BenchmarkFilterMapCount(b *testing.B) {
 				sinkInt, sinkErr = From(in).
 					FilterValue(isEven).
 					MapValue(func(v int) int { return v * 3 }).
-					Count()
+					Count(context.Background())
 			}
 			reportItems(b, n)
 		})
@@ -77,7 +78,7 @@ func BenchmarkFilterMapCollect(b *testing.B) {
 	b.Run("int/stream", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			sinkInts, sinkErr = From(in).FilterValue(isEven).MapValue(func(v int) int { return v * 3 }).Collect()
+			sinkInts, sinkErr = From(in).FilterValue(isEven).MapValue(func(v int) int { return v * 3 }).Collect(context.Background())
 		}
 		reportItems(b, n)
 	})
@@ -98,7 +99,7 @@ func BenchmarkFilterMapCollect(b *testing.B) {
 	b.Run("64B/stream", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			sinkBytes, sinkErr = From(in).FilterValue(isEven).MapValue(toBlock).Collect()
+			sinkBytes, sinkErr = From(in).FilterValue(isEven).MapValue(toBlock).Collect(context.Background())
 		}
 		reportItems(b, n)
 	})
@@ -121,7 +122,7 @@ func BenchmarkLimitEarlyTermination(b *testing.B) {
 	in := ints(1_000_000)
 	b.ReportAllocs()
 	for b.Loop() {
-		sinkInts, sinkErr = From(in).Limit(10).Collect()
+		sinkInts, sinkErr = From(in).Limit(10).Collect(context.Background())
 	}
 	if len(sinkInts) != 10 {
 		b.Fatal(len(sinkInts))
@@ -135,7 +136,7 @@ func BenchmarkDistinctBy(b *testing.B) {
 		b.Run(fmt.Sprintf("cardinality=%d", card), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				sinkInt, sinkErr = From(in).DistinctBy(func(v int) int { return v }).Count()
+				sinkInt, sinkErr = From(in).DistinctBy(func(v int) int { return v }).Count(context.Background())
 			}
 			reportItems(b, n)
 		})
@@ -148,7 +149,7 @@ func BenchmarkSorted(b *testing.B) {
 		b.Run(name+"/stream", func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				sinkInt, sinkErr = From(in).Sorted(cmp.Compare[int]).Count()
+				sinkInt, sinkErr = From(in).Sorted(cmp.Compare[int]).Count(context.Background())
 			}
 			reportItems(b, n)
 		})
@@ -172,7 +173,7 @@ func BenchmarkFlatMap(b *testing.B) {
 		b.Run(fmt.Sprintf("child=%d", child), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				sinkInt, sinkErr = From(outer).FlatMap(func(int) Stream[int] { return From(inner) }).Count()
+				sinkInt, sinkErr = From(outer).FlatMap(func(int) Stream[int] { return From(inner) }).Count(context.Background())
 			}
 			reportItems(b, total)
 		})
@@ -187,13 +188,31 @@ func BenchmarkEarlyError(b *testing.B) {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				sinkInts, sinkErr = From(in).Map(func(v int) (int, error) {
+				sinkInts, sinkErr = From(in).Map(func(_ context.Context, v int) (int, error) {
 					if v == at {
 						return 0, errBench
 					}
 					return v, nil
-				}).Collect()
+				}).Collect(context.Background())
 			}
+		})
+	}
+}
+
+// BenchmarkContextKind measures the per-element cancellation check. A
+// Background context has a nil Done channel; a cancellable one does not.
+func BenchmarkContextKind(b *testing.B) {
+	const n = 10_000
+	in := ints(n)
+	cancellable, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	for name, ctx := range map[string]context.Context{"background": context.Background(), "cancellable": cancellable} {
+		b.Run(name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				sinkInt, sinkErr = From(in).FilterValue(isEven).MapValue(func(v int) int { return v * 3 }).Count(ctx)
+			}
+			reportItems(b, n)
 		})
 	}
 }

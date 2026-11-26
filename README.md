@@ -6,7 +6,8 @@ Lazy, synchronous, error-aware generic streams for Go 1.27+.
 import stream "github.com/ahn84/gst"
 ```
 
-A `Stream[T]` wraps an `iter.Seq2[T, error]`. Successful elements flow as
+A `Stream[T]` is a recipe for an `iter.Seq2[T, error]`, run with a
+`context.Context` supplied by the terminal. Successful elements flow as
 `(value, nil)`; a failure flows as `(zero, err)` and ends the stream. Pipelines
 are lazy, run on the caller's goroutine, and stop upstream the moment the
 consumer stops. The library uses only the standard library and creates no
@@ -16,15 +17,15 @@ goroutines or channels.
 
 ```go
 names, err := stream.From(paths).
-    Map(loadUser).                                       // func(string) (User, error)
+    Map(loadUser).                                       // func(context.Context, string) (User, error)
     FilterValue(func(u User) bool { return u.Active }).
     MapValue(func(u User) string { return u.Name }).
     DistinctBy(func(name string) string { return name }).
     Sorted(cmp.Compare[string]).
     Limit(10).
-    Collect()
+    Collect(ctx)
 if err != nil {
-    return err // the first error from loadUser, or from the source
+    return err // the first error from loadUser or the source, or ctx.Err()
 }
 ```
 
@@ -36,7 +37,8 @@ struct and there is no fluent stream interface.
 Range over a stream directly with `Seq`:
 
 ```go
-for n, err := range stream.Of("1", "2", "x").Map(strconv.Atoi).Seq() {
+atoi := func(_ context.Context, s string) (int, error) { return strconv.Atoi(s) }
+for n, err := range stream.Of("1", "2", "x").Map(atoi).Seq(ctx) {
     if err != nil {
         return err
     }
@@ -48,18 +50,62 @@ for n, err := range stream.Of("1", "2", "x").Map(strconv.Atoi).Seq() {
 
 | Kind | Operations |
 | --- | --- |
-| Constructors | `From(slice)`, `Of(values...)`, `FromSeq(iter.Seq[T])`, `FromSeq2(iter.Seq2[T, error])` |
+| Constructors | `From(slice)`, `Of(values...)`, `FromSeq(iter.Seq[T])`, `FromSeq2(iter.Seq2[T, error])`, `Generate(func(ctx, yield) error)` |
 | Transform | `Map`, `MapValue`, `FlatMap`, `FlatMapValue`, `Peek`, `PeekValue` |
 | Select | `Filter`, `FilterValue`, `Limit`, `Skip`, `TakeWhile` |
 | Stateful | `DistinctBy`, `Sorted` |
 | Recover | `OnErrorResume` |
-| Terminal | `Collect`, `Count`, `First`, `ForEach`, `Reduce`, `GroupBy`, or range over `Seq()` |
+| Terminal | `Collect(ctx)`, `Count(ctx)`, `First(ctx)`, `ForEach(ctx, …)`, `Reduce(ctx, …)`, `GroupBy(ctx, …)`, or range over `Seq(ctx)` |
 
 The `...Value` variants take callbacks that cannot fail.
 
+## Context and cancellation
+
+A context belongs to a traversal, not to a stream: you build a pipeline
+without one and pass it to the terminal (or `Seq`) that runs it. Every stage
+of that traversal sees the same context.
+
+- Callbacks that can fail receive it as their first argument: `Map`,
+  `Filter`, `TakeWhile`, `Peek`, `ForEach` and `Reduce`. Callbacks that cannot
+  fail (the `...Value` variants, `DistinctBy`, `Sorted`, `GroupBy` keys) do
+  not. `FlatMap` and `OnErrorResume` callbacks return streams, which run with
+  the traversal's context.
+- A terminal called with a context that is already done returns `ctx.Err()`
+  without starting the pipeline.
+- Cancellation is checked between elements, wherever an element enters the
+  pipeline: in each source, in `Sorted` as it emits its buffer, and in
+  `FlatMapValue` children. Once the context is done, `ctx.Err()` is delivered
+  through the normal fail-fast path and no further element is delivered. A
+  callback that runs for a long time must watch the context itself.
+- `OnErrorResume` cannot swallow cancellation: if the traversal's context is
+  done, the error is passed through without calling the fallback.
+- Use `Generate` for a source that needs the context, such as a database
+  cursor or a paginated API:
+
+```go
+rows := stream.Generate(func(ctx context.Context, yield func(Row) bool) error {
+    for page := 0; ; page++ {
+        batch, err := client.Fetch(ctx, page)
+        if err != nil || len(batch) == 0 {
+            return err
+        }
+        for _, r := range batch {
+            if !yield(r) {
+                return nil
+            }
+        }
+    }
+})
+```
+
+With a context that can never be cancelled, such as `context.Background()`,
+the check costs one comparison per element. With a cancellable context it is
+one `ctx.Err()` call per element, about 2–3 ns. That matters only when the
+callbacks themselves are trivial.
+
 ## Errors are fail-fast
 
-- The first error, whether from the source or from a callback, is delivered
+- The first error, whether from the source, a callback or cancellation, is delivered
   exactly once and ends the traversal. No callback runs and no source element
   is read after it.
 - Errors are passed through unwrapped, so `errors.Is` and `errors.As` work.
@@ -101,9 +147,6 @@ return through every stage, so `defer` cleanup in your source iterator runs.
 `Limit(n)` with `n <= 0` never starts the source. A source that ignores
 `yield`'s `false` return breaks the Go iterator protocol, and the library
 cannot stop it.
-
-There is no built-in `context.Context` support. To cancel, have your source
-iterator watch the context and yield `ctx.Err()`.
 
 ## Memory
 

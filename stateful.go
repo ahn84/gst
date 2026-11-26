@@ -1,6 +1,10 @@
 package stream
 
-import "slices"
+import (
+	"context"
+	"iter"
+	"slices"
+)
 
 // DistinctBy returns a stream that keeps the first element for each key and
 // drops later elements with the same key, preserving encounter order.
@@ -8,22 +12,24 @@ import "slices"
 // A fresh key set is created for each traversal. Memory is O(number of
 // distinct keys) per traversal. T itself need not be comparable.
 func (s Stream[T]) DistinctBy[K comparable](key func(T) K) Stream[T] {
-	seq := s.iter()
-	return newStream(func(yield func(T, error) bool) {
-		seen := make(map[K]struct{})
-		for v, err := range seq {
-			if err != nil {
-				var zero T
-				yield(zero, err)
-				return
-			}
-			k := key(v)
-			if _, dup := seen[k]; dup {
-				continue
-			}
-			seen[k] = struct{}{}
-			if !yield(v, nil) {
-				return
+	up := s.runner()
+	return newStream(func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			seen := make(map[K]struct{})
+			for v, err := range up(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				k := key(v)
+				if _, dup := seen[k]; dup {
+					continue
+				}
+				seen[k] = struct{}{}
+				if !yield(v, nil) {
+					return
+				}
 			}
 		}
 	})
@@ -36,23 +42,32 @@ func (s Stream[T]) DistinctBy[K comparable](key func(T) K) Stream[T] {
 // upstream before yielding anything: O(N) memory and O(N log N) time, and it
 // never completes on an infinite stream. A downstream Limit does not reduce
 // that cost. On an upstream error the buffer is discarded and only the error
-// is yielded.
+// is yielded. The context is checked before each buffered element is
+// delivered, as for a source.
 func (s Stream[T]) Sorted(compare func(T, T) int) Stream[T] {
-	seq := s.iter()
-	return newStream(func(yield func(T, error) bool) {
-		var values []T
-		for v, err := range seq {
-			if err != nil {
-				var zero T
-				yield(zero, err)
-				return
+	up := s.runner()
+	return newStream(func(ctx context.Context) iter.Seq2[T, error] {
+		return func(yield func(T, error) bool) {
+			var values []T
+			for v, err := range up(ctx) {
+				if err != nil {
+					var zero T
+					yield(zero, err)
+					return
+				}
+				values = append(values, v)
 			}
-			values = append(values, v)
-		}
-		slices.SortFunc(values, compare)
-		for _, v := range values {
-			if !yield(v, nil) {
-				return
+			slices.SortFunc(values, compare)
+			done := ctx.Done()
+			for _, v := range values {
+				if done != nil && ctx.Err() != nil {
+					var zero T
+					yield(zero, ctx.Err())
+					return
+				}
+				if !yield(v, nil) {
+					return
+				}
 			}
 		}
 	})

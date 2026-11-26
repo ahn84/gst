@@ -31,7 +31,7 @@ func FuzzMapValueComposition(f *testing.F) {
 		in := bytesToInts(data)
 		g := func(v int) int { return v*3 + 1 }
 		h := func(v int) int { return v ^ 5 }
-		got, _ := From(in).MapValue(g).MapValue(h).Collect()
+		got, _ := From(in).MapValue(g).MapValue(h).Collect(t.Context())
 		var want []int
 		for _, v := range in {
 			want = append(want, h(g(v)))
@@ -46,7 +46,7 @@ func FuzzFilterValuePreservesOrder(f *testing.F) {
 	f.Add([]byte{5, 2, 8, 1})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		in := bytesToInts(data)
-		got, _ := From(in).FilterValue(isEven).Collect()
+		got, _ := From(in).FilterValue(isEven).Collect(t.Context())
 		if !isSubsequence(got, in) || slices.ContainsFunc(got, func(v int) bool { return !isEven(v) }) {
 			t.Fatalf("got %v from %v", got, in)
 		}
@@ -58,7 +58,7 @@ func FuzzLimit(f *testing.F) {
 	f.Add([]byte{1}, -3)
 	f.Fuzz(func(t *testing.T, data []byte, n int) {
 		in := bytesToInts(data)
-		got, _ := From(in).Limit(n).Collect()
+		got, _ := From(in).Limit(n).Collect(t.Context())
 		if len(got) > max(n, 0) || !slices.Equal(got, in[:len(got)]) {
 			t.Fatalf("Limit(%d) of %v = %v", n, in, got)
 		}
@@ -72,7 +72,7 @@ func FuzzDistinctBy(f *testing.F) {
 	f.Add([]byte{1, 1, 2, 17, 2})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		in := bytesToInts(data)
-		got, _ := From(in).DistinctBy(func(v int) int { return v % 4 }).Collect()
+		got, _ := From(in).DistinctBy(func(v int) int { return v % 4 }).Collect(t.Context())
 		seen := map[int]bool{}
 		for _, v := range got {
 			if seen[v%4] {

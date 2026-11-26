@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"errors"
 	"iter"
 	"slices"
@@ -16,11 +17,11 @@ type labeled struct {
 func TestMapTypeChangingChain(t *testing.T) {
 	got, err := From([]int{1, 2, 3}).
 		MapValue(strconv.Itoa).
-		Map(func(s string) (labeled, error) {
+		Map(func(_ context.Context, s string) (labeled, error) {
 			n, err := strconv.Atoi(s)
 			return labeled{n, "#" + s}, err
 		}).
-		Collect()
+		Collect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +34,7 @@ func TestMapTypeChangingChain(t *testing.T) {
 func TestMapCalledOncePerSuccess(t *testing.T) {
 	calls := map[int]int{}
 	p := newProbe(event{v: 1}, event{v: 2}, event{err: errX})
-	_, errs := drain(p.stream().Map(func(v int) (int, error) {
+	_, errs := drain(p.stream().Map(func(_ context.Context, v int) (int, error) {
 		calls[v]++
 		return v, nil
 	}))
@@ -50,13 +51,13 @@ func TestMapCallbackError(t *testing.T) {
 	p := newProbe(ok(1, 2, 3)...)
 	calls := 0
 	var got []event
-	for v, err := range p.stream().Map(func(v int) (string, error) {
+	for v, err := range p.stream().Map(func(_ context.Context, v int) (string, error) {
 		calls++
 		if v == 2 {
 			return "discarded", wrapped
 		}
 		return strconv.Itoa(v), nil
-	}).Seq() {
+	}).Seq(t.Context()) {
 		got = append(got, event{len(v), err})
 		if err != nil && v != "" {
 			t.Fatalf("error emitted with non-zero value %q", v)
@@ -71,7 +72,7 @@ func TestMapCallbackError(t *testing.T) {
 }
 
 func TestMapValue(t *testing.T) {
-	got, _ := Of(1, 2).MapValue(func(v int) float64 { return float64(v) / 2 }).Collect()
+	got, _ := Of(1, 2).MapValue(func(v int) float64 { return float64(v) / 2 }).Collect(t.Context())
 	if !slices.Equal(got, []float64{0.5, 1}) {
 		t.Fatalf("got %v", got)
 	}
@@ -84,7 +85,7 @@ func TestFlatMapOrderAndEmptyChildren(t *testing.T) {
 			out[i] = strconv.Itoa(n) + "." + strconv.Itoa(i)
 		}
 		return From(out)
-	}).Collect()
+	}).Collect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,7 +126,7 @@ func TestFlatMapEarlyStopRunsAllDefers(t *testing.T) {
 		return c.stream()
 	})
 	var got []int
-	for v := range s.Seq() {
+	for v := range s.Seq(t.Context()) {
 		got = append(got, v)
 		if v == 21 {
 			break
@@ -155,14 +156,14 @@ func TestFlatMapNotCalledOnUpstreamError(t *testing.T) {
 
 func TestFlatMapUninitializedChildPanics(t *testing.T) {
 	mustPanic(t, "stream: uninitialized Stream (use a constructor such as From or FromSeq2)", func() {
-		_, _ = Of(1).FlatMap(func(int) Stream[int] { return Stream[int]{} }).Collect()
+		_, _ = Of(1).FlatMap(func(int) Stream[int] { return Stream[int]{} }).Collect(t.Context())
 	})
 }
 
 func TestFlatMapValue(t *testing.T) {
 	reads := 0
 	s := Of(5, 5).FlatMapValue(func(n int) iter.Seq[int] { return countingSeq(n, &reads) })
-	got, _ := s.Limit(7).Collect()
+	got, _ := s.Limit(7).Collect(t.Context())
 	if !slices.Equal(got, []int{0, 1, 2, 3, 4, 0, 1}) {
 		t.Fatalf("got %v", got)
 	}
@@ -170,7 +171,7 @@ func TestFlatMapValue(t *testing.T) {
 		t.Fatalf("reads = %d, want 7", reads)
 	}
 	mustPanic(t, "stream: FlatMapValue callback returned nil iterator", func() {
-		_, _ = Of(1).FlatMapValue(func(int) iter.Seq[int] { return nil }).Collect()
+		_, _ = Of(1).FlatMapValue(func(int) iter.Seq[int] { return nil }).Collect(t.Context())
 	})
 }
 
@@ -180,8 +181,8 @@ func TestPeekLazyAndRepeats(t *testing.T) {
 	if len(seen) != 0 {
 		t.Fatal("PeekValue ran before traversal")
 	}
-	_, _ = s.Collect()
-	_, _ = s.Collect()
+	_, _ = s.Collect(t.Context())
+	_, _ = s.Collect(t.Context())
 	if !slices.Equal(seen, []int{1, 2, 1, 2}) {
 		t.Fatalf("seen = %v", seen)
 	}
@@ -189,7 +190,7 @@ func TestPeekLazyAndRepeats(t *testing.T) {
 
 func TestPeekError(t *testing.T) {
 	p := newProbe(ok(1, 2, 3)...)
-	vals, errs := drain(p.stream().Peek(func(v int) error {
+	vals, errs := drain(p.stream().Peek(func(_ context.Context, v int) error {
 		if v == 2 {
 			return errX
 		}

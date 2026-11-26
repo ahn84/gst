@@ -22,7 +22,7 @@ func TestDistinctByNonComparable(t *testing.T) {
 		{ID: "c", Meta: map[string]int{"k": 1}},
 		{ID: "b"},
 	}
-	got, err := From(in).DistinctBy(func(r record) string { return r.ID }).Collect()
+	got, err := From(in).DistinctBy(func(r record) string { return r.ID }).Collect(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,8 +37,8 @@ func TestDistinctByNonComparable(t *testing.T) {
 
 func TestDistinctByFreshStatePerTraversal(t *testing.T) {
 	s := Of(1, 1, 2).DistinctBy(func(v int) int { return v })
-	a, _ := s.Collect()
-	b, _ := s.Collect()
+	a, _ := s.Collect(t.Context())
+	b, _ := s.Collect(t.Context())
 	if !slices.Equal(a, []int{1, 2}) || !slices.Equal(b, []int{1, 2}) {
 		t.Fatalf("a=%v b=%v", a, b)
 	}
@@ -64,7 +64,7 @@ func TestSorted(t *testing.T) {
 		{"reversed", []int{3, 2, 1}, []int{1, 2, 3}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := From(tc.in).Sorted(cmp.Compare[int]).Collect()
+			got, err := From(tc.in).Sorted(cmp.Compare[int]).Collect(t.Context())
 			if err != nil || !slices.Equal(got, tc.want) {
 				t.Fatalf("got %v, %v", got, err)
 			}
@@ -74,7 +74,7 @@ func TestSorted(t *testing.T) {
 
 func TestSortedEmitsNothingBeforeUpstreamCompletes(t *testing.T) {
 	p := newProbe(ok(3, 1, 2)...)
-	for range p.stream().Sorted(cmp.Compare[int]).Seq() {
+	for range p.stream().Sorted(cmp.Compare[int]).Seq(t.Context()) {
 		if p.closed != 1 || p.reads != 3 {
 			t.Fatalf("value emitted before upstream finished: reads=%d closed=%d", p.reads, p.closed)
 		}
@@ -91,7 +91,7 @@ func TestSortedDropsBufferOnError(t *testing.T) {
 
 func TestSortedThenLimitReadsEverything(t *testing.T) {
 	p := newProbe(ok(5, 4, 3, 2, 1)...)
-	got, _ := p.stream().Sorted(cmp.Compare[int]).Limit(1).Collect()
+	got, _ := p.stream().Sorted(cmp.Compare[int]).Limit(1).Collect(t.Context())
 	if !slices.Equal(got, []int{1}) {
 		t.Fatalf("got %v", got)
 	}

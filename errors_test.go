@@ -29,13 +29,13 @@ func TestOnErrorResumeNotCalledWithoutError(t *testing.T) {
 	calls := 0
 	fallback := func(error) Stream[int] { calls++; return Of(0) }
 
-	got, _ := Of(1, 2).OnErrorResume(fallback).Collect()
+	got, _ := Of(1, 2).OnErrorResume(fallback).Collect(t.Context())
 	if !slices.Equal(got, []int{1, 2}) || calls != 0 {
 		t.Fatalf("got %v calls=%d", got, calls)
 	}
 	// Stopping before the error is reached must not invoke the fallback.
 	p := newProbe(event{v: 1}, event{err: errX})
-	if v, _, _ := p.stream().OnErrorResume(fallback).First(); v != 1 || calls != 0 {
+	if v, _, _ := p.stream().OnErrorResume(fallback).First(t.Context()); v != 1 || calls != 0 {
 		t.Fatalf("v=%d calls=%d", v, calls)
 	}
 }
@@ -56,7 +56,7 @@ func TestOnErrorResumeReplacementError(t *testing.T) {
 func TestOnErrorResumeEarlyStopInReplacement(t *testing.T) {
 	replacement := newProbe(ok(10, 11, 12)...)
 	s := newProbe(event{err: errX}).stream().OnErrorResume(func(error) Stream[int] { return replacement.stream() })
-	got, _ := s.Limit(2).Collect()
+	got, _ := s.Limit(2).Collect(t.Context())
 	if !slices.Equal(got, []int{10, 11}) || replacement.reads != 2 || replacement.closed != 1 {
 		t.Fatalf("got %v reads=%d closed=%d", got, replacement.reads, replacement.closed)
 	}

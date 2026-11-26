@@ -1,6 +1,7 @@
 package stream
 
 import (
+	"context"
 	"errors"
 	"iter"
 	"slices"
@@ -68,7 +69,7 @@ func countingSeq(n int, reads *int) iter.Seq[int] {
 
 // drain collects every event, including errors, without stopping early.
 func drain[T any](s Stream[T]) (vals []T, errs []error) {
-	for v, err := range s.Seq() {
+	for v, err := range s.Seq(context.Background()) {
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -103,7 +104,7 @@ func TestFrom(t *testing.T) {
 		{"some", []int{3, 1, 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := From(tc.in).Collect()
+			got, err := From(tc.in).Collect(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,18 +119,18 @@ func TestFromReadsSliceLazily(t *testing.T) {
 	in := []int{1, 2}
 	s := From(in)
 	in[0] = 9
-	got, _ := s.Collect()
+	got, _ := s.Collect(t.Context())
 	if !slices.Equal(got, []int{9, 2}) {
 		t.Fatalf("got %v; From should not copy the slice", got)
 	}
 }
 
 func TestOf(t *testing.T) {
-	got, err := Of("a", "b", "c").Collect()
+	got, err := Of("a", "b", "c").Collect(t.Context())
 	if err != nil || !slices.Equal(got, []string{"a", "b", "c"}) {
 		t.Fatalf("got %v, %v", got, err)
 	}
-	if n, _ := Of[int]().Count(); n != 0 {
+	if n, _ := Of[int]().Count(t.Context()); n != 0 {
 		t.Fatalf("Of() count = %d", n)
 	}
 }
@@ -141,7 +142,7 @@ func TestFromSeq(t *testing.T) {
 	}
 
 	reads := 0
-	for v := range FromSeq(countingSeq(100, &reads)).Seq() {
+	for v := range FromSeq(countingSeq(100, &reads)).Seq(t.Context()) {
 		if v == 2 {
 			break
 		}
@@ -154,7 +155,7 @@ func TestFromSeq(t *testing.T) {
 func TestFromSeq2NormalizesFirstError(t *testing.T) {
 	p := newProbe(event{v: 1}, event{v: 2, err: errX}, event{v: 3}, event{err: errY})
 	var got []event
-	for v, err := range p.stream().Seq() {
+	for v, err := range p.stream().Seq(t.Context()) {
 		got = append(got, event{v, err})
 	}
 	want := []event{{v: 1}, {v: 0, err: errX}}
@@ -173,14 +174,14 @@ func TestNilIteratorPanics(t *testing.T) {
 
 func TestZeroStreamPanics(t *testing.T) {
 	const msg = "stream: uninitialized Stream (use a constructor such as From or FromSeq2)"
-	mustPanic(t, msg, func() { Stream[int]{}.Seq() })
-	mustPanic(t, msg, func() { _, _ = Stream[int]{}.Collect() })
+	mustPanic(t, msg, func() { Stream[int]{}.Seq(t.Context()) })
+	mustPanic(t, msg, func() { _, _ = Stream[int]{}.Collect(t.Context()) })
 	mustPanic(t, msg, func() { Stream[int]{}.Limit(1) })
 }
 
 func TestSeqEarlyStop(t *testing.T) {
 	p := newProbe(ok(1, 2, 3, 4)...)
-	for v, err := range p.stream().Seq() {
+	for v, err := range p.stream().Seq(t.Context()) {
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -195,8 +196,8 @@ func TestSeqEarlyStop(t *testing.T) {
 
 func TestRetraversal(t *testing.T) {
 	s := From([]int{1, 2, 3}).MapValue(func(v int) int { return v * 2 })
-	a, _ := s.Collect()
-	b, _ := s.Collect()
+	a, _ := s.Collect(t.Context())
+	b, _ := s.Collect(t.Context())
 	if !slices.Equal(a, b) || !slices.Equal(a, []int{2, 4, 6}) {
 		t.Fatalf("a=%v b=%v", a, b)
 	}
@@ -210,19 +211,25 @@ type opCase struct {
 }
 
 var allOps = []opCase{
-	{"Map", func(s Stream[int]) Stream[int] { return s.Map(func(v int) (int, error) { return v, nil }) }},
+	{"Map", func(s Stream[int]) Stream[int] {
+		return s.Map(func(_ context.Context, v int) (int, error) { return v, nil })
+	}},
 	{"MapValue", func(s Stream[int]) Stream[int] { return s.MapValue(func(v int) int { return v }) }},
 	{"FlatMap", func(s Stream[int]) Stream[int] { return s.FlatMap(func(v int) Stream[int] { return Of(v) }) }},
 	{"FlatMapValue", func(s Stream[int]) Stream[int] {
 		return s.FlatMapValue(func(v int) iter.Seq[int] { return slices.Values([]int{v}) })
 	}},
-	{"Peek", func(s Stream[int]) Stream[int] { return s.Peek(func(int) error { return nil }) }},
+	{"Peek", func(s Stream[int]) Stream[int] { return s.Peek(func(context.Context, int) error { return nil }) }},
 	{"PeekValue", func(s Stream[int]) Stream[int] { return s.PeekValue(func(int) {}) }},
-	{"Filter", func(s Stream[int]) Stream[int] { return s.Filter(func(int) (bool, error) { return true, nil }) }},
+	{"Filter", func(s Stream[int]) Stream[int] {
+		return s.Filter(func(context.Context, int) (bool, error) { return true, nil })
+	}},
 	{"FilterValue", func(s Stream[int]) Stream[int] { return s.FilterValue(func(int) bool { return true }) }},
 	{"Limit", func(s Stream[int]) Stream[int] { return s.Limit(1 << 30) }},
 	{"Skip", func(s Stream[int]) Stream[int] { return s.Skip(0) }},
-	{"TakeWhile", func(s Stream[int]) Stream[int] { return s.TakeWhile(func(int) (bool, error) { return true, nil }) }},
+	{"TakeWhile", func(s Stream[int]) Stream[int] {
+		return s.TakeWhile(func(context.Context, int) (bool, error) { return true, nil })
+	}},
 	{"DistinctBy", func(s Stream[int]) Stream[int] { return s.DistinctBy(func(v int) int { return v }) }},
 	{"Sorted", func(s Stream[int]) Stream[int] { return s.Sorted(func(a, b int) int { return a - b }) }},
 	{"OnErrorResume", func(s Stream[int]) Stream[int] {
@@ -252,7 +259,7 @@ func TestAllOpsHonorEarlyStop(t *testing.T) {
 	for _, tc := range allOps {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newProbe(ok(1, 2, 3, 4, 5)...)
-			for range tc.op(p.stream()).Seq() {
+			for range tc.op(p.stream()).Seq(t.Context()) {
 				break
 			}
 			want := 1
@@ -287,7 +294,7 @@ func TestConcurrentTraversalOfReplayableSource(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			got, err := s.Collect()
+			got, err := s.Collect(t.Context())
 			if err != nil || !slices.Equal(got, []int{1, 2, 3}) {
 				t.Errorf("got %v, %v", got, err)
 			}
