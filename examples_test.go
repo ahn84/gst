@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	stream "github.com/ahn84/gst"
 )
@@ -192,4 +193,21 @@ func ExampleStream_OnErrorResume() {
 		Collect(context.Background())
 	fmt.Println(vals, err)
 	// Output: [1 -1] <nil>
+}
+
+func ExampleStream_MapConcurrent() {
+	// fetchLen stands in for a slow call, such as an HTTP request.
+	fetchLen := func(ctx context.Context, url string) (int, error) {
+		select {
+		case <-time.After(10 * time.Millisecond):
+			return len(url), nil
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	urls := []string{"a.example", "bb.example", "ccc.example", "dddd.example"}
+	// The four calls overlap, and results keep the order of urls.
+	lens, err := stream.From(urls).MapConcurrent(4, fetchLen).Collect(context.Background())
+	fmt.Println(lens, err)
+	// Output: [9 10 11 12] <nil>
 }

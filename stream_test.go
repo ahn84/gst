@@ -208,31 +208,36 @@ func TestRetraversal(t *testing.T) {
 type opCase struct {
 	name string
 	op   func(Stream[int]) Stream[int]
+	// readAhead is how many elements beyond those delivered the operator may
+	// read from upstream; it is nondeterministic for concurrent stages.
+	readAhead int
+	// unordered operators may deliver elements out of upstream order.
+	unordered bool
 }
 
 var allOps = []opCase{
-	{"Map", func(s Stream[int]) Stream[int] {
+	{name: "Map", op: func(s Stream[int]) Stream[int] {
 		return s.Map(func(_ context.Context, v int) (int, error) { return v, nil })
 	}},
-	{"MapValue", func(s Stream[int]) Stream[int] { return s.MapValue(func(v int) int { return v }) }},
-	{"FlatMap", func(s Stream[int]) Stream[int] { return s.FlatMap(func(v int) Stream[int] { return Of(v) }) }},
-	{"FlatMapValue", func(s Stream[int]) Stream[int] {
+	{name: "MapValue", op: func(s Stream[int]) Stream[int] { return s.MapValue(func(v int) int { return v }) }},
+	{name: "FlatMap", op: func(s Stream[int]) Stream[int] { return s.FlatMap(func(v int) Stream[int] { return Of(v) }) }},
+	{name: "FlatMapValue", op: func(s Stream[int]) Stream[int] {
 		return s.FlatMapValue(func(v int) iter.Seq[int] { return slices.Values([]int{v}) })
 	}},
-	{"Peek", func(s Stream[int]) Stream[int] { return s.Peek(func(context.Context, int) error { return nil }) }},
-	{"PeekValue", func(s Stream[int]) Stream[int] { return s.PeekValue(func(int) {}) }},
-	{"Filter", func(s Stream[int]) Stream[int] {
+	{name: "Peek", op: func(s Stream[int]) Stream[int] { return s.Peek(func(context.Context, int) error { return nil }) }},
+	{name: "PeekValue", op: func(s Stream[int]) Stream[int] { return s.PeekValue(func(int) {}) }},
+	{name: "Filter", op: func(s Stream[int]) Stream[int] {
 		return s.Filter(func(context.Context, int) (bool, error) { return true, nil })
 	}},
-	{"FilterValue", func(s Stream[int]) Stream[int] { return s.FilterValue(func(int) bool { return true }) }},
-	{"Limit", func(s Stream[int]) Stream[int] { return s.Limit(1 << 30) }},
-	{"Skip", func(s Stream[int]) Stream[int] { return s.Skip(0) }},
-	{"TakeWhile", func(s Stream[int]) Stream[int] {
+	{name: "FilterValue", op: func(s Stream[int]) Stream[int] { return s.FilterValue(func(int) bool { return true }) }},
+	{name: "Limit", op: func(s Stream[int]) Stream[int] { return s.Limit(1 << 30) }},
+	{name: "Skip", op: func(s Stream[int]) Stream[int] { return s.Skip(0) }},
+	{name: "TakeWhile", op: func(s Stream[int]) Stream[int] {
 		return s.TakeWhile(func(context.Context, int) (bool, error) { return true, nil })
 	}},
-	{"DistinctBy", func(s Stream[int]) Stream[int] { return s.DistinctBy(func(v int) int { return v }) }},
-	{"Sorted", func(s Stream[int]) Stream[int] { return s.Sorted(func(a, b int) int { return a - b }) }},
-	{"OnErrorResume", func(s Stream[int]) Stream[int] {
+	{name: "DistinctBy", op: func(s Stream[int]) Stream[int] { return s.DistinctBy(func(v int) int { return v }) }},
+	{name: "Sorted", op: func(s Stream[int]) Stream[int] { return s.Sorted(func(a, b int) int { return a - b }) }},
+	{name: "OnErrorResume", op: func(s Stream[int]) Stream[int] {
 		return s.OnErrorResume(func(err error) Stream[int] { return FromSeq2(func(yield func(int, error) bool) { yield(0, err) }) })
 	}},
 }
@@ -262,12 +267,12 @@ func TestAllOpsHonorEarlyStop(t *testing.T) {
 			for range tc.op(p.stream()).Seq(t.Context()) {
 				break
 			}
-			want := 1
+			lo, hi := 1, 1+tc.readAhead
 			if tc.name == "Sorted" {
-				want = 5 // Sorted must buffer everything before yielding.
+				lo, hi = 5, 5 // Sorted must buffer everything before yielding.
 			}
-			if p.reads != want || p.closed != 1 {
-				t.Fatalf("reads=%d closed=%d, want %d and 1", p.reads, p.closed, want)
+			if p.reads < lo || p.reads > hi || p.closed != 1 {
+				t.Fatalf("reads=%d closed=%d, want %d..%d and 1", p.reads, p.closed, lo, hi)
 			}
 		})
 	}

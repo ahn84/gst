@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"slices"
 	"testing"
+	"time"
 )
 
 var (
@@ -214,5 +215,50 @@ func BenchmarkContextKind(b *testing.B) {
 			}
 			reportItems(b, n)
 		})
+	}
+}
+
+// BenchmarkMapConcurrent compares Map with the concurrent stages for three
+// kinds of callback: one that waits (I/O-like), one that computes, and one
+// that does nothing, which measures the per-element cost of the machinery.
+func BenchmarkMapConcurrent(b *testing.B) {
+	ctx := context.Background()
+	callbacks := []struct {
+		name string
+		n    int
+		f    func(context.Context, int) (int, error)
+	}{
+		{"wait100us", 200, func(_ context.Context, v int) (int, error) { time.Sleep(100 * time.Microsecond); return v, nil }},
+		{"cpu", 2000, func(_ context.Context, v int) (int, error) {
+			h := uint64(v)
+			for range 20_000 {
+				h = h*6364136223846793005 + 1442695040888963407
+			}
+			return int(h), nil
+		}},
+		{"noop", 100_000, func(_ context.Context, v int) (int, error) { return v, nil }},
+	}
+	for _, cb := range callbacks {
+		in := ints(cb.n)
+		b.Run(cb.name+"/Map", func(b *testing.B) {
+			for b.Loop() {
+				sinkInt, sinkErr = From(in).Map(cb.f).Count(ctx)
+			}
+			reportItems(b, cb.n)
+		})
+		for _, n := range []int{1, 8, 64} {
+			b.Run(fmt.Sprintf("%s/MapConcurrent/n=%d", cb.name, n), func(b *testing.B) {
+				for b.Loop() {
+					sinkInt, sinkErr = From(in).MapConcurrent(n, cb.f).Count(ctx)
+				}
+				reportItems(b, cb.n)
+			})
+			b.Run(fmt.Sprintf("%s/MapConcurrentUnordered/n=%d", cb.name, n), func(b *testing.B) {
+				for b.Loop() {
+					sinkInt, sinkErr = From(in).MapConcurrentUnordered(n, cb.f).Count(ctx)
+				}
+				reportItems(b, cb.n)
+			})
+		}
 	}
 }

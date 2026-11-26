@@ -10,8 +10,9 @@ A `Stream[T]` is a recipe for an `iter.Seq2[T, error]`, run with a
 `context.Context` supplied by the terminal. Successful elements flow as
 `(value, nil)`; a failure flows as `(zero, err)` and ends the stream. Pipelines
 are lazy, run on the caller's goroutine, and stop upstream the moment the
-consumer stops. The library uses only the standard library and creates no
-goroutines or channels.
+consumer stops. The library uses only the standard library. Only the
+`...Concurrent` operators create goroutines, and they all exit before the
+traversal returns.
 
 ## Quick start
 
@@ -52,6 +53,7 @@ for n, err := range stream.Of("1", "2", "x").Map(atoi).Seq(ctx) {
 | --- | --- |
 | Constructors | `From(slice)`, `Of(values...)`, `FromSeq(iter.Seq[T])`, `FromSeq2(iter.Seq2[T, error])`, `Generate(func(ctx, yield) error)` |
 | Transform | `Map`, `MapValue`, `FlatMap`, `FlatMapValue`, `Peek`, `PeekValue` |
+| Concurrent | `MapConcurrent(n, f)`, `MapConcurrentUnordered(n, f)`, `ForEachConcurrent(ctx, n, f)` |
 | Select | `Filter`, `FilterValue`, `Limit`, `Skip`, `TakeWhile` |
 | Stateful | `DistinctBy`, `Sorted` |
 | Recover | `OnErrorResume` |
@@ -126,6 +128,46 @@ Panics in callbacks or sources are not recovered.
 
 `OnErrorResume(f)` replaces the rest of the stream with `f(err)` at the
 first error. It does not resume the original source.
+
+## Concurrency
+
+`MapConcurrent(n, f)` calls `f` on up to `n` elements at once and delivers
+results in upstream order. `MapConcurrentUnordered(n, f)` delivers them as
+they finish, so one slow element does not hold back the rest.
+`ForEachConcurrent(ctx, n, f)` is the terminal form, with no ordering.
+
+```go
+pages, err := stream.From(urls).
+    MapConcurrent(16, fetch).        // func(context.Context, string) (Page, error)
+    FilterValue(func(p Page) bool { return p.Status == 200 }).
+    Collect(ctx)
+```
+
+- **Goroutines:** each traversal starts one goroutine that reads upstream and
+  `n` that call `f`. All of them have exited, and upstream has been cleaned
+  up, before the traversal returns: on completion, error, cancellation,
+  panic, or when the consumer stops (`break`, `First`, `Limit`).
+- **Read-ahead:** upstream is read at most `2n` elements ahead of what has
+  been delivered, so memory stays bounded even when one element is slow.
+- **Errors:** the first error in time, from upstream or from any call to `f`,
+  wins. It cancels the context of the calls still running, no new call
+  starts, and the error is delivered once. Results that were finished but
+  not yet delivered are discarded. This replaces the sequential guarantee
+  that no callback *runs* after an error with "no callback *starts* after
+  it".
+- **Panics:** a panic in `f` or upstream is recovered, every goroutine is
+  stopped, and the panic is re-raised on the traversal's goroutine with the
+  original value, so the process does not crash out of reach of `recover`.
+  The original stack trace is lost.
+- **Which goroutine:** stages upstream of a concurrent operator run on its
+  feeder goroutine, concurrently with the stages downstream. Callbacks on
+  both sides that share state must synchronize, and the source must tolerate
+  being read from another goroutine.
+- **Cost:** about 0.5 µs of overhead per element, so concurrency pays off for
+  I/O or for callbacks that take several microseconds or more, not for cheap
+  transformations.
+- The traversal waits for running calls of `f` to return, so `f` should
+  honor its context.
 
 ## Streams may be one-shot
 

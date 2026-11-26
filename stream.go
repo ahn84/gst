@@ -35,8 +35,14 @@
 //
 // # Concurrency
 //
-// The library creates no goroutines or channels. Concurrent traversals are
-// safe only if the source and every user callback support concurrent use.
+// Pipelines run on the goroutine of the traversal. The exceptions are
+// [Stream.MapConcurrent], [Stream.MapConcurrentUnordered] and
+// [Stream.ForEachConcurrent], which run their callbacks on up to n goroutines
+// and read their upstream on another one. All of those goroutines have exited
+// before the traversal returns, however it ends.
+//
+// Concurrent traversals of one stream are safe only if the source and every
+// user callback support concurrent use.
 //
 // # Generic methods
 //

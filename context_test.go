@@ -115,7 +115,11 @@ func checkCancelled(t *testing.T, tc opCase, in []int, pos int) {
 	}
 	// The element that triggered cancellation is already in flight and may
 	// be delivered; nothing after it may be.
-	if !isSubsequence(vals, in[:pos]) {
+	delivered := isSubsequence(vals, in[:pos])
+	if tc.unordered {
+		delivered = isSubMultiset(vals, in[:pos])
+	}
+	if !delivered {
 		t.Fatalf("%s: delivered %v after cancelling at %d of %v", tc.name, vals, pos, in)
 	}
 	if p.reads > pos+1 {
